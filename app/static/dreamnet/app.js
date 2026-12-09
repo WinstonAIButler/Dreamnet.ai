@@ -514,7 +514,7 @@
   function avatar(c, cls) {
     var style = c.avatar
       ? "background-image:url('" + esc(c.avatar) + "')"
-      : "background:linear-gradient(135deg," + esc(c.color || "#F1916D") + ",#03122F)";
+      : "background:linear-gradient(135deg," + esc(c.color || "#D4AF37") + ",#0B0B0C)";
     return '<div class="avatar ' + (cls || "") + '" style="' + style + '">' +
       (c.avatar ? "" : esc((c.name || "?").charAt(0))) + "</div>";
   }
@@ -717,21 +717,21 @@
       '<div class="menu-list" id="menuList" hidden>' +
       (state.me.is_admin ? '<a href="/admin">Models &amp; usage</a>' : "") +
       '<a href="/pricing">Pricing</a><a href="/trust">Trust &amp; safety</a>' +
-      '<div class="theme-row"><button type="button" data-theme="midnight">Midnight</button><button type="button" data-theme="dusk">Dusk</button></div>' +
+      '<div class="theme-row"><button type="button" data-theme="luxury">Luxury</button><button type="button" data-theme="midnight">Midnight</button><button type="button" data-theme="dusk">Dusk</button></div>' +
       '<button id="logoutBtn">Sign out</button></div></div>';
     document.getElementById("menuBtn").onclick = function () {
       var l = document.getElementById("menuList"); l.hidden = !l.hidden;
     };
     function markTheme() {
-      var cur = document.documentElement.getAttribute("data-theme") || "midnight";
+      var cur = document.documentElement.getAttribute("data-theme") || "luxury";
       el.querySelectorAll("[data-theme]").forEach(function (b) { b.classList.toggle("on", b.dataset.theme === cur); });
     }
     el.querySelectorAll("[data-theme]").forEach(function (b) {
       b.onclick = function () {
         document.documentElement.setAttribute("data-theme", b.dataset.theme);
-        try { localStorage.setItem("dn-theme", b.dataset.theme); } catch (e) {}
+        try { localStorage.setItem("dn-theme-v2", b.dataset.theme); } catch (e) {}
         var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", b.dataset.theme === "dusk" ? "#03122F" : "#0a0a0d");
+        if (meta) meta.setAttribute("content", b.dataset.theme === "dusk" ? "#03122F" : b.dataset.theme === "midnight" ? "#0a0a0d" : "#0B0B0C");
         markTheme();
       };
     });
@@ -1151,7 +1151,7 @@
         persona: picks.name.trim() + " is " + (pers.length ? pers.join(", ").toLowerCase() : "hard to read") + "." +
           (job ? " Works as: " + job + "." : "") + (rel ? " To you: " + rel + "." : "") + (scenario ? " Scenario: " + scenario : ""),
         greeting: (picks.greeting || "").trim(), tags: pers.concat(job ? [job] : []).map(function (x) { return x.toLowerCase(); })
-          .concat(extraTags).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(", "), color: "#F1916D", avatar: "", profile: profile,
+          .concat(extraTags).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(", "), color: "#D4AF37", avatar: "", profile: profile,
         voice_style: picks.accent ? JSON.stringify({ accent: picks.accent, age: ageGroup, gender: voiceGender(g), sound: picks.sound }) : ""
       };
       var idea = "A " + (pers.join(", ").toLowerCase() || "") + " " + (kind || (g === "male" ? "man" : g === "female" ? "woman" : g.indexOf("trans") === 0 ? g : "person")) +
@@ -1164,7 +1164,7 @@
   function viewCharacterForm(id, guided) {
     setNav(id ? "characters" : "create");
     var load = Promise.all([id ? api("/app/api/characters/" + id) : Promise.resolve(guided ? guided.c : {
-      name: "", age: 30, gender: "male", tagline: "", appearance: "", persona: "", greeting: "", tags: "", color: "#F1916D", avatar: "", profile: {},
+      name: "", age: 30, gender: "male", tagline: "", appearance: "", persona: "", greeting: "", tags: "", color: "#D4AF37", avatar: "", profile: {},
     }), api("/app/api/profile-fields")]);
     load.then(function (r) {
       var c = r[0], sections = r[1], prof = c.profile || {};

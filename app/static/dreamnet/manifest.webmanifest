@@ -1,12 +1,12 @@
 {
   "name": "Dreamnet",
   "short_name": "Dreamnet",
-  "description": "Private dark romance writing studio",
+  "description": "Private dark romance writing studio and virtual life",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#03122F",
-  "theme_color": "#03122F",
+  "background_color": "#0B0B0C",
+  "theme_color": "#0B0B0C",
   "icons": [
     { "src": "/static/dreamnet/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "/static/dreamnet/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
