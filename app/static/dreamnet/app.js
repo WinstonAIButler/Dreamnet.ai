@@ -582,6 +582,7 @@
   }
   // Line icons (no emoji anywhere in the interface).
   var ICONS = {
+    home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
@@ -653,7 +654,7 @@
     if (mode === "signup") {
       view.innerHTML =
         '<form class="login-card form" id="signupForm">' +
-        '  <div class="brand big"><img class="brand-mark" src="/static/dreamnet/icon.svg" alt=""> Dreamnet</div>' +
+        '  <div class="brand big"><img class="brand-mark" src="/static/dreamnet/brand/mark-dark.png" alt=""> Dreamnet<span class="ai">.ai</span></div>' +
         '  <p class="muted">Create a free account. Chat as much as you want.</p>' +
         '  <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" title="3 to 24 letters, numbers or underscores" required autofocus></label>' +
         '  <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>' +
@@ -684,7 +685,7 @@
     }
     view.innerHTML =
       '<form class="login-card form" id="loginForm">' +
-      '  <div class="brand big"><img class="brand-mark" src="/static/dreamnet/icon.svg" alt=""> Dreamnet</div>' +
+      '  <div class="brand big"><img class="brand-mark" src="/static/dreamnet/brand/mark-dark.png" alt=""> Dreamnet<span class="ai">.ai</span></div>' +
       '  <p class="muted">Your private dark romance studio. Adults 18+ only.</p>' +
       '  <label>Username<input name="username" autocomplete="username" required autofocus></label>' +
       '  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>' +
@@ -753,6 +754,7 @@
     [/^#\/images(?:\/(\d+))?$/, function (m) { viewImageCreator(m[1] ? +m[1] : 0); }],
     [/^#\/gallery$/, viewGallery],
     [/^#\/character\/(\d+)$/, function (m) { viewCharacterForm(+m[1]); }],
+    [/^#\/life$/, function () { viewLife(); }],
     [/^#\/chats$/, function () { viewChat(null); }],
     [/^#\/chat\/(\d+)$/, function (m) { viewChat(+m[1]); }],
     [/^#\/novel\/new$/, function () { viewBible(null); }],
@@ -774,6 +776,122 @@
   }
 
   // ---------- home ----------
+
+  // ---------- My Life: the user's own life, where every character meets them ----------
+
+  var LIFE_AREAS = ["City centre", "Beach", "Suburbs", "Countryside", "Mountains", "Lakeside", "Downtown loft district", "Gated community"];
+  var LIFE_COUNTRIES = ["United States", "Canada", "Mexico", "United Kingdom", "Ireland", "France", "Spain", "Portugal", "Italy", "Germany", "Netherlands", "Greece", "United Arab Emirates", "Japan", "South Korea", "Thailand", "Australia", "New Zealand", "Brazil", "Colombia", "Costa Rica", "Dominican Republic", "South Africa"];
+
+  function viewLife() {
+    setNav("life");
+    view.innerHTML = '<div class="loading">Loading…</div>';
+    Promise.all([api("/app/api/life"), api("/app/api/characters")]).then(function (r) {
+      var L = r[0], chars = r[1], data = L.data, photos = L.photos, at = 0;
+      function field(f) {
+        var v = data[f.key] || "";
+        if (f.key === "country") return '<label>' + esc(f.label) + '<input name="country" list="lifeCountries" value="' + esc(v) + '" placeholder="Start typing"></label>' +
+          '<datalist id="lifeCountries">' + LIFE_COUNTRIES.map(function (c) { return "<option>" + c + "</option>"; }).join("") + "</datalist>";
+        if (f.key === "area") return '<label>' + esc(f.label) + '<input name="area" value="' + esc(v) + '"><div class="choices">' +
+          LIFE_AREAS.map(function (a) { return '<button type="button" class="chip' + (v === a ? " active" : "") + '" data-area="' + a + '">' + a + "</button>"; }).join("") + "</div></label>";
+        var short = ["country", "region", "city", "orientation", "relationship_status"].indexOf(f.key) >= 0;
+        return '<label>' + esc(f.label) + (f.hint ? ' <span class="hint">' + esc(f.hint) + "</span>" : "") +
+          (short ? '<input name="' + f.key + '" value="' + esc(v) + '">' : '<textarea name="' + f.key + '" rows="2">' + esc(v) + "</textarea>") + "</label>";
+      }
+      function photoGrid(kind) {
+        var mine = photos.filter(function (p) { return p.kind === kind; });
+        return '<div class="life-photos">' + mine.map(function (p) {
+          return '<figure class="life-photo"><img src="' + esc(p.url) + '" alt="" draggable="false"><span class="wm">DreamNet · private</span>' +
+            '<input data-note="' + esc(p.url) + '" value="' + esc(p.note) + '" placeholder="What is it? e.g. kitchen, marble island">' +
+            '<button type="button" class="btn small ghost" data-del="' + esc(p.url) + '">' + ic("trash") + "</button></figure>";
+        }).join("") + '<label class="life-add">' + ic("plus") + '<span>Add photo</span><input type="file" accept="image/jpeg,image/png,image/webp" data-up="' + kind + '" hidden></label></div>';
+      }
+      function render() {
+        var sec = L.sections[at];
+        var extra = "";
+        if (sec.title === "Homes") extra = "<h3>Photos of your home and rooms</h3><p class=\"hint\">Upload your house, rooms and interiors. Characters will know your place.</p>" + photoGrid("home");
+        if (sec.title === "Body art") extra = "<h3>Tattoo designs</h3><p class=\"hint\">Upload a design, then start a story where you go get it done.</p>" + photoGrid("tattoo");
+        if (sec.title === "Wardrobe and jewelry" || sec.title === "Rides") extra = "<h3>Photos of things you own</h3><p class=\"hint\">Clothes, jewelry, watches, cars, bikes. Objects only, no photos of people.</p>" + photoGrid("item");
+        view.innerHTML =
+          '<div class="section-head"><h2>' + ic("home") + ' My Life</h2><span class="hint">Build your life once. Every character meets you inside it.</span></div>' +
+          '<div class="life">' +
+          '<nav class="life-tabs">' + L.sections.map(function (x, i) {
+            var n = x.fields.filter(function (f) { return data[f.key]; }).length;
+            return '<button type="button" class="' + (i === at ? "on" : "") + '" data-tab="' + i + '">' + esc(x.title) + (n ? ' <small>' + n + "</small>" : "") + "</button>";
+          }).join("") + '<button type="button" class="' + (at === -1 ? "on" : "") + ' start" data-tab="-1">Start a story</button></nav>' +
+          '<form class="panel form" id="lifeForm"><h3>' + esc(sec.title) + "</h3>" +
+          (sec.title.indexOf("18+") >= 0 ? '<p class="note-line">Adults only. Everything here is between consenting adults.</p>' : "") +
+          (sec.title === "Family" ? '<p class="note-line">Children are kept as family background only and never appear in romantic or intimate scenes.</p>' : "") +
+          '<div class="life-fields">' + sec.fields.map(field).join("") + "</div>" + extra +
+          '<p class="form-error" id="lifeErr"></p><div class="row"><button class="btn primary">Save</button>' +
+          (at < L.sections.length - 1 ? '<button type="button" class="btn" data-next>Save and next</button>' : '<button type="button" class="btn" data-tab="-1">Start a story</button>') +
+          "</div></form></div>";
+      }
+      function renderStart() {
+        view.innerHTML =
+          '<div class="section-head"><h2>' + ic("home") + ' My Life</h2><span class="hint">Build your life once. Every character meets you inside it.</span></div>' +
+          '<div class="life"><nav class="life-tabs">' + L.sections.map(function (x, i) { return '<button type="button" data-tab="' + i + '">' + esc(x.title) + "</button>"; }).join("") +
+          '<button type="button" class="on start" data-tab="-1">Start a story</button></nav>' +
+          '<form class="panel form" id="startForm"><h3>Start a story in your life</h3>' +
+          (chars.length ? '<label>Who do you meet?<select name="character">' + chars.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + "</option>"; }).join("") + "</select></label>"
+            : '<p>Create a character first. <a href="#/character/new">Create one</a></p>') +
+          '<label>How does it start?<div class="choices"><button type="button" class="chip active" data-mode="daily">In my daily life</button><button type="button" class="chip" data-mode="point">At a point in my life</button></div></label>' +
+          '<div id="daily"><label>Where in your day?<div class="choices">' + L.daily.map(function (d, i) { return '<button type="button" class="chip' + (i ? "" : " active") + '" data-moment="' + esc(d) + '">' + esc(d) + "</button>"; }).join("") + "</div></label></div>" +
+          '<div id="point" hidden><label>The point in your life <span class="hint">e.g. the night I sold my first bike; my first week in Lisbon</span><textarea name="point" rows="3"></textarea></label></div>' +
+          '<p class="form-error" id="startErr"></p><div class="row"><button class="btn primary"' + (chars.length ? "" : " disabled") + '>Begin the story</button></div></form></div>';
+      }
+      function collect() {
+        var f = document.getElementById("lifeForm");
+        if (!f) return;
+        L.sections[at].fields.forEach(function (x) { if (f[x.key]) data[x.key] = f[x.key].value; });
+        f.querySelectorAll("[data-note]").forEach(function (i) { photos.forEach(function (p) { if (p.url === i.dataset.note) p.note = i.value; }); });
+      }
+      function save() {
+        collect();
+        return api("/app/api/life", { method: "PUT", body: { data: data, photos: photos } }).then(function (res) { data = res.data; photos = res.photos; toast("Saved"); });
+      }
+      function show(i) { if (i === -1) { at = -1; renderStart(); } else { at = i; render(); } }
+      show(0);
+      view.onclick = function (e) {
+        var t = e.target.closest("[data-tab]");
+        if (t) { var go = +t.dataset.tab; (at >= 0 ? save() : Promise.resolve()).then(function () { show(go); }).catch(function (err) { toast(err.message, true); }); return; }
+        if (e.target.closest("[data-next]")) { save().then(function () { show(at + 1); }).catch(function (err) { document.getElementById("lifeErr").textContent = err.message; }); return; }
+        var a = e.target.closest("[data-area]");
+        if (a) { var f = document.getElementById("lifeForm"); f.area.value = a.dataset.area; f.querySelectorAll("[data-area]").forEach(function (x) { x.classList.toggle("active", x === a); }); return; }
+        var d = e.target.closest("[data-del]");
+        if (d) { collect(); photos = photos.filter(function (p) { return p.url !== d.dataset.del; }); save().then(render); return; }
+        var m = e.target.closest("[data-mode]");
+        if (m) { document.querySelectorAll("[data-mode]").forEach(function (x) { x.classList.toggle("active", x === m); });
+          document.getElementById("daily").hidden = m.dataset.mode !== "daily"; document.getElementById("point").hidden = m.dataset.mode !== "point"; return; }
+        var mo = e.target.closest("[data-moment]");
+        if (mo) document.querySelectorAll("[data-moment]").forEach(function (x) { x.classList.toggle("active", x === mo); });
+      };
+      view.oncontextmenu = function (e) { if (e.target.closest(".life-photo")) e.preventDefault(); };
+      view.onchange = function (e) {
+        var up = e.target.closest("[data-up]");
+        if (!up || !up.files[0]) return;
+        var file = up.files[0];
+        if (file.size > 10 * 1024 * 1024) { toast("That picture is too big. Use one under 10 MB.", true); return; }
+        collect();
+        toast("Uploading…");
+        api("/app/api/life", { method: "PUT", body: { data: data, photos: photos } })
+          .then(function () { return api("/app/api/life/photos?kind=" + up.dataset.up, { method: "POST", file: file }); })
+          .then(function (res) { photos = res.photos; render(); toast("Photo added. Say what it is so characters know."); })
+          .catch(function (err) { toast(err.message, true); });
+      };
+      view.onsubmit = function (e) {
+        e.preventDefault();
+        if (e.target.id === "lifeForm") { save().catch(function (err) { document.getElementById("lifeErr").textContent = err.message; }); return; }
+        var f = e.target, err = document.getElementById("startErr"), btn = f.querySelector(".btn.primary");
+        var mode = f.querySelector("[data-mode].active").dataset.mode;
+        var moment = (f.querySelector("[data-moment].active") || {}).dataset;
+        btn.disabled = true; err.textContent = ""; btn.textContent = "Setting the scene…";
+        api("/app/api/life/start", { method: "POST", body: { mode: mode, moment: moment && moment.moment, point: f.point.value } })
+          .then(function (st) { return api("/app/api/conversations", { method: "POST", body: { character_id: +f.character.value, location: st.location, situation: st.situation, new: true } }); })
+          .then(function (res) { location.hash = "#/chat/" + res.id; })
+          .catch(function (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = "Begin the story"; });
+      };
+    }).catch(function (err) { view.innerHTML = '<div class="empty panel">' + esc(err.message) + "</div>"; });
+  }
 
   function viewHome() {
     setNav("home");
