@@ -24,6 +24,21 @@
   --bg-rgb: 10,10,13; --card-rgb: 27,27,34; --line-rgb: 43,43,53; --accent-rgb: 255,61,139; --text-rgb: 245,242,246;
   --glow-1: rgba(255,61,139,.10); --glow-2: rgba(166,77,255,.08);
 }
+/* Luxury (default): dark luxury brand. Obsidian, charcoal, espresso, champagne gold, antique brass, ivory silk. */
+:root[data-theme="luxury"] {
+  --bg: #0B0B0C; --bg-2: #16161A; --card: #1A1816; --line: #2E2A24;
+  --text: #F2ECE0; --muted: #A79F92;
+  --accent: #D4AF37; --accent-2: #B88E3E; --on-accent: #0B0B0C;
+  --grad: linear-gradient(135deg, #D4AF37, #B88E3E);
+  --bg-rgb: 11,11,12; --card-rgb: 26,24,22; --line-rgb: 46,42,36; --accent-rgb: 212,175,55; --text-rgb: 242,236,224;
+  --glow-1: rgba(212,175,55,.07); --glow-2: rgba(36,31,28,.6);
+  --rp-action: #D8C49A; --rp-narration: #D8D0C2;
+}
+:root[data-theme="luxury"] .brand-name { font-family: Cinzel, var(--serif); font-size: .82em; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); }
+:root[data-theme="luxury"] .brand.big { font-family: Cinzel, var(--serif); font-size: 24px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); }
+:root[data-theme="luxury"] .brand.big .brand-mark { width: 34px; height: 34px; vertical-align: -9px; margin-right: 8px; }
+:root[data-theme="luxury"] h1, :root[data-theme="luxury"] h2 { font-family: var(--serif); font-weight: 600; }
+:root[data-theme="luxury"] .topbar { border-bottom-color: rgba(184,142,62,.45); }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body {
