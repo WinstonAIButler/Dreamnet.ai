@@ -155,6 +155,12 @@ PAGES = {
 }
 
 
+def home_page(request: Request):
+    """The public homepage visitors see at / before they sign in."""
+    return templates.TemplateResponse(request=request, name="public/home.html", context={
+        "title": "Private AI roleplay and dark romance", "page": "home", "company": COMPANY, "contact": CONTACT})
+
+
 def _page(name: str):
     async def handler(request: Request):
         return templates.TemplateResponse(request=request, name=f"public/{name}.html", context={

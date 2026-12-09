@@ -3,9 +3,9 @@
    network-first, so updates show up right away; API calls are never cached,
    so your writing always comes straight from the server. */
 
-const CACHE = "dreamnet-shell-v42";
+const CACHE = "dreamnet-shell-v43";
 const SHELL = [
-  "/",
+  "/app",
   "/static/dreamnet/app.css?v=42",
   "/static/dreamnet/app.js?v=42",
   "/static/dreamnet/icon.svg",
@@ -47,6 +47,6 @@ self.addEventListener("fetch", (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(request).then((hit) => hit || caches.match("/")))
+      .catch(() => caches.match(request).then((hit) => hit || caches.match("/app")))
   );
 });
