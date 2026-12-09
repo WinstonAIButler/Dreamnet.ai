@@ -2,7 +2,7 @@
   "name": "Dreamnet",
   "short_name": "Dreamnet",
   "description": "Private dark romance writing studio and virtual life",
-  "start_url": "/",
+  "start_url": "/app",
   "scope": "/",
   "display": "standalone",
   "background_color": "#0B0B0C",

@@ -9,7 +9,7 @@
     <h3>{{ p.name }}</h3>
     <div class="price">{{ p.price }}<small>{{ p.per }}</small></div>
     <ul>{% for pt in p.points %}<li>{{ pt }}</li>{% endfor %}</ul>
-    {% if p.cta == "Opening soon" %}<span class="btn" aria-disabled="true">Opening soon</span>{% else %}<a class="btn pri" href="/#/signup">{{ p.cta }}</a>{% endif %}
+    {% if p.cta == "Opening soon" %}<span class="btn" aria-disabled="true">Opening soon</span>{% else %}<a class="btn pri" href="/app#/signup">{{ p.cta }}</a>{% endif %}
   </div>
 {% endfor %}
 </div>

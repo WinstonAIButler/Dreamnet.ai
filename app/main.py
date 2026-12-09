@@ -255,6 +255,15 @@ async def ai_status():
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
+    # Signed in: the app, as before. Signed out: the public homepage.
+    if await get_session_from_request(DATABASE_PATH, request):
+        return FileResponse(DREAMNET_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    return launch.home_page(request)
+
+
+@app.get("/app", response_class=HTMLResponse)
+async def app_page(request: Request):
+    # The app itself (sign in, sign up, everything after). Login works exactly as before.
     return FileResponse(DREAMNET_DIR / "index.html")
 
 
