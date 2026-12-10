@@ -754,7 +754,9 @@
     [/^#\/images(?:\/(\d+))?$/, function (m) { viewImageCreator(m[1] ? +m[1] : 0); }],
     [/^#\/gallery$/, viewGallery],
     [/^#\/character\/(\d+)$/, function (m) { viewCharacterForm(+m[1]); }],
-    [/^#\/life$/, function () { viewLife(); }],
+    [/^#\/life$/, function () { viewLifeHub(); }],
+    [/^#\/life\/char\/(\d+)$/, function (m) { viewLife(0, +m[1]); }],
+    [/^#\/life\/(\d+)$/, function (m) { viewLife(+m[1], 0); }],
     [/^#\/chats$/, function () { viewChat(null); }],
     [/^#\/chat\/(\d+)$/, function (m) { viewChat(+m[1]); }],
     [/^#\/novel\/new$/, function () { viewBible(null); }],
@@ -777,47 +779,157 @@
 
   // ---------- home ----------
 
-  // ---------- My Life: the user's own life, where every character meets them ----------
+  // ---------- My Life: your own lives, and your characters' lives ----------
 
   var LIFE_AREAS = ["City centre", "Beach", "Suburbs", "Countryside", "Mountains", "Lakeside", "Downtown loft district", "Gated community"];
   var LIFE_COUNTRIES = ["United States", "Canada", "Mexico", "United Kingdom", "Ireland", "France", "Spain", "Portugal", "Italy", "Germany", "Netherlands", "Greece", "United Arab Emirates", "Japan", "South Korea", "Thailand", "Australia", "New Zealand", "Brazil", "Colombia", "Costa Rica", "Dominican Republic", "South Africa"];
 
-  function viewLife() {
+  function viewLifeHub() {
     setNav("life");
     view.innerHTML = '<div class="loading">Loading…</div>';
-    Promise.all([api("/app/api/life"), api("/app/api/characters")]).then(function (r) {
-      var L = r[0], chars = r[1], data = L.data, photos = L.photos, at = 0;
+    api("/app/api/life/list").then(function (L) {
+      view.innerHTML =
+        '<div class="section-head"><h2>' + ic("home") + ' My Life</h2><span class="hint">Build a life once and every character meets you inside it. Your active life goes into every chat.</span></div>' +
+        '<h3 class="life-h">Your lives</h3><div class="life-cards">' +
+        L.mine.map(function (m) {
+          return '<div class="life-card' + (m.active ? " active" : "") + '"><div class="life-card-top"><b>' + esc(m.name) + "</b>" + (m.active ? '<span class="badge-on">Active</span>' : "") + "</div>" +
+            '<p class="hint">' + (m.place ? esc(m.place) + " · " : "") + m.filled + " details</p>" +
+            '<div class="row"><a class="btn small primary" href="#/life/' + m.id + '">' + ic("edit") + " Edit</a>" +
+            (m.active ? "" : '<button type="button" class="btn small" data-activate="' + m.id + '">Make active</button>') +
+            '<button type="button" class="btn small ghost" data-copy="' + m.id + '">' + ic("copy") + ' Copy</button>' +
+            '<button type="button" class="btn small ghost danger" data-dellife="' + m.id + '" title="Delete">' + ic("trash") + "</button></div></div>";
+        }).join("") +
+        '<form class="life-card new" id="newLife"><b>Create a new life</b><input name="name" maxlength="80" placeholder="e.g. Lisbon, ten years from now"><button class="btn small primary">' + ic("plus") + " Create</button></form></div>" +
+        '<h3 class="life-h">Your characters\' lives <span class="hint">their homes, work, rides and routine, used in their chats</span></h3>' +
+        (L.characters.length ? '<div class="life-cards">' + L.characters.map(function (c) {
+          return '<a class="life-card char" href="#/life/char/' + c.id + '">' + avatar(c) + '<div><b>' + esc(c.name) + "</b>" +
+            '<p class="hint">' + (c.filled ? c.filled + " details · Edit their life" : "Build their life") + "</p></div></a>";
+        }).join("") + "</div>" : '<div class="empty panel">No characters yet. <a href="#/character/new">Create one</a></div>');
+      view.onclick = function (e) {
+        var b = e.target.closest("[data-activate],[data-copy],[data-dellife],[data-confirmdel]");
+        if (!b) return;
+        if (b.dataset.activate) api("/app/api/life/" + b.dataset.activate + "/activate", { method: "POST" }).then(viewLifeHub);
+        else if (b.dataset.copy) api("/app/api/life/new", { method: "POST", body: { name: "Copy of " + b.closest(".life-card").querySelector("b").textContent, copy_from: +b.dataset.copy } }).then(viewLifeHub);
+        else if (b.dataset.dellife) { b.outerHTML = '<button type="button" class="btn small danger" data-confirmdel="' + b.dataset.dellife + '">Delete this life?</button>'; }
+        else if (b.dataset.confirmdel) api("/app/api/life/" + b.dataset.confirmdel, { method: "DELETE" }).then(viewLifeHub);
+      };
+      view.onchange = null;
+      view.oncontextmenu = null;
+      view.onsubmit = function (e) {
+        e.preventDefault();
+        api("/app/api/life/new", { method: "POST", body: { name: e.target.name.value } }).then(function (r) { location.hash = "#/life/" + r.id; });
+      };
+    }).catch(function (err) { view.innerHTML = '<div class="empty panel">' + esc(err.message) + "</div>"; });
+  }
+
+  function viewLife(lifeId, charId) {
+    setNav("life");
+    view.innerHTML = '<div class="loading">Loading…</div>';
+    var q = charId ? "character_id=" + charId : "id=" + lifeId;
+    Promise.all([api("/app/api/life?" + q), charId ? Promise.resolve([]) : api("/app/api/characters")]).then(function (r) {
+      var L = r[0], chars = r[1], data = L.data, photos = L.photos, homes = L.homes, items = L.items || {}, name = L.name, at = 0;
+      var whoseLife = charId ? L.character_name + "'s" : "your";
+      var target = function () { return charId ? { character_id: charId } : { id: L.id }; };
+      if (!homes.length) homes = [{ name: "Main home", description: data.home || "", rooms: [] }];
+      function listFor(key) {
+        if (!items[key] || !items[key].length) {
+          items[key] = key === "family" ? [{ type: "Father", name: "", description: "", photos: [], alive: true }, { type: "Mother", name: "", description: "", photos: [], alive: true }]
+            : [{ type: L.item_sections[Object.keys(L.item_sections).filter(function (t) { return L.item_sections[t].key === key; })[0]].types[0], name: "", description: "", photos: [] }];
+        }
+        return items[key];
+      }
       function field(f) {
         var v = data[f.key] || "";
         if (f.key === "country") return '<label>' + esc(f.label) + '<input name="country" list="lifeCountries" value="' + esc(v) + '" placeholder="Start typing"></label>' +
           '<datalist id="lifeCountries">' + LIFE_COUNTRIES.map(function (c) { return "<option>" + c + "</option>"; }).join("") + "</datalist>";
         if (f.key === "area") return '<label>' + esc(f.label) + '<input name="area" value="' + esc(v) + '"><div class="choices">' +
           LIFE_AREAS.map(function (a) { return '<button type="button" class="chip' + (v === a ? " active" : "") + '" data-area="' + a + '">' + a + "</button>"; }).join("") + "</div></label>";
-        var short = ["country", "region", "city", "orientation", "relationship_status"].indexOf(f.key) >= 0;
+        if (f.options) {
+          var picked = v ? v.split(/\s*,\s*/) : [];
+          return '<label class="wide">' + esc(f.label) + (f.hint ? ' <span class="hint">' + esc(f.hint) + "</span>" : "") + (f.multi ? ' <span class="hint">pick any</span>' : "") +
+            '<input type="hidden" name="' + f.key + '" value="' + esc(v) + '"><div class="choices">' + f.options.map(function (o) {
+              return '<button type="button" class="chip' + (picked.indexOf(o) >= 0 ? " active" : "") + '" data-opt="' + f.key + '" data-multi="' + (f.multi ? 1 : 0) + '" data-val="' + esc(o) + '">' + esc(o) + "</button>";
+            }).join("") + "</div></label>";
+        }
+        var short = ["country", "region", "city"].indexOf(f.key) >= 0;
         return '<label>' + esc(f.label) + (f.hint ? ' <span class="hint">' + esc(f.hint) + "</span>" : "") +
           (short ? '<input name="' + f.key + '" value="' + esc(v) + '">' : '<textarea name="' + f.key + '" rows="2">' + esc(v) + "</textarea>") + "</label>";
+      }
+      function pic(url, delAttr) {
+        return '<figure class="life-photo"><img src="' + esc(url) + '" alt="" draggable="false"><span class="wm">DreamNet · private</span>' +
+          '<button type="button" class="btn small ghost" ' + delAttr + ' title="Remove">' + ic("trash") + "</button></figure>";
       }
       function photoGrid(kind) {
         var mine = photos.filter(function (p) { return p.kind === kind; });
         return '<div class="life-photos">' + mine.map(function (p) {
           return '<figure class="life-photo"><img src="' + esc(p.url) + '" alt="" draggable="false"><span class="wm">DreamNet · private</span>' +
-            '<input data-note="' + esc(p.url) + '" value="' + esc(p.note) + '" placeholder="What is it? e.g. kitchen, marble island">' +
-            '<button type="button" class="btn small ghost" data-del="' + esc(p.url) + '">' + ic("trash") + "</button></figure>";
+            '<input data-note="' + esc(p.url) + '" value="' + esc(p.note) + '" placeholder="What is it?">' +
+            '<button type="button" class="btn small ghost" data-del="' + esc(p.url) + '" title="Remove">' + ic("trash") + "</button></figure>";
         }).join("") + '<label class="life-add">' + ic("plus") + '<span>Add photo</span><input type="file" accept="image/jpeg,image/png,image/webp" data-up="' + kind + '" hidden></label></div>';
       }
+      function describeBtn(attr, has) {
+        return L.describe ? '<button type="button" class="btn small ai-desc" ' + attr + (has ? "" : " disabled") + ' title="' + (has ? "Let the AI write the description from the photo" : "Add a photo first") + '">✨ Describe from photo</button>' : "";
+      }
+      function itemsBuilder(title) {
+        var spec = L.item_sections[title], key = spec.key, list = listFor(key);
+        var person = spec.photo === "look";
+        return '<h3 class="life-sub">' + (title === "Family" ? "Family members" : title === "Look" ? "Photos of the look" : title === "Habits" ? "Drinks, smokes, foods and vices" : title === "Body art" ? "Tattoos and piercings" : title === "Rides" ? "Cars, bikes and more" : "Items") + "</h3>" +
+          (spec.photo ? '<p class="hint">' + (person ? (charId ? "Upload photos of how " + esc(L.character_name) + " looks. Only fictional adult characters." : "Upload photos of how you look. Only photos of yourself.") + " Photos are private and watermarked." : "Objects only, no photos of people. Photos are private and watermarked.") + " Write a description, or let the AI write it from the photo.</p>" : "") +
+          '<div class="items">' + list.map(function (it, n) {
+            var a = 'data-it="' + key + '" data-i="' + n + '"';
+            return '<div class="item-card">' +
+              '<div class="item-head"><select ' + a + ' data-f="type">' + spec.types.map(function (t) { return "<option" + (it.type === t ? " selected" : "") + ">" + t + "</option>"; }).join("") + "</select>" +
+              '<input ' + a + ' data-f="name" value="' + esc(it.name) + '" placeholder="' + (title === "Family" ? "Name" : "Name, e.g. " + ({ wardrobe: "Cuban link chain", habits: "Old Fashioned", bodyart: "Black rose", rides: "Harley Street Glide", look: "Everyday look" }[key] || "")) + '">' +
+              (spec.alive ? '<label class="check alive"><input type="checkbox" ' + a + ' data-f="alive"' + (it.alive !== false ? " checked" : "") + "> Alive</label>" : "") +
+              '<button type="button" class="btn small ghost danger" data-delitem="' + key + "," + n + '" title="Remove">' + ic("trash") + "</button></div>" +
+              (spec.photo ? '<div class="life-photos small">' + it.photos.map(function (u) { return pic(u, 'data-delitempic="' + key + "," + n + '" data-url="' + esc(u) + '"'); }).join("") +
+                (it.photos.length < 6 ? '<label class="life-add">' + ic("image") + '<span>Upload a photo</span><input type="file" accept="image/jpeg,image/png,image/webp" data-itemup="' + key + "," + n + '" hidden></label>' : "") + "</div>" +
+                (person ? '<label class="check consent"><input type="checkbox" data-consent="' + n + '"> ' + (charId ? "This is a fictional adult character, and I may use this photo." : "This is me, I'm 18 or older, and I may use this photo.") + "</label>" : "") : "") +
+              '<textarea ' + a + ' data-f="description" rows="2" placeholder="Description">' + esc(it.description) + "</textarea>" +
+              (spec.photo ? describeBtn('data-describe="' + key + "," + n + '" data-kind="' + spec.photo + '"', it.photos.length) : "") + "</div>";
+          }).join("") + "</div>" +
+          '<button type="button" class="btn add-item" data-additem="' + key + '">' + ic("plus") + " " + esc(spec.add) + "</button>";
+      }
+      function homesBuilder() {
+        return '<div class="homes">' + homes.map(function (h, i) {
+          return '<section class="home-card"><div class="home-head"><span class="home-tag">' + (i ? "Home " + (i + 1) : "Main home") + "</span>" +
+            (homes.length > 1 ? '<button type="button" class="btn small ghost danger" data-delhome="' + i + '">' + ic("trash") + " Remove home</button>" : "") + "</div>" +
+            '<label>Name of the home <input data-h="' + i + '" data-f="name" value="' + esc(h.name) + '" placeholder="e.g. The beach house"></label>' +
+            '<label>Describe the home <span class="hint">style, size, the outside, the view</span><textarea data-h="' + i + '" data-f="description" rows="3" placeholder="A modern loft: concrete floors, black steel windows, rooftop deck">' + esc(h.description) + "</textarea></label>" +
+            '<h4>Rooms</h4><div class="rooms">' + h.rooms.map(function (rm, j) {
+              return '<div class="room"><div class="room-head"><input data-h="' + i + '" data-r="' + j + '" data-f="name" value="' + esc(rm.name) + '" placeholder="Room name">' +
+                '<button type="button" class="btn small ghost danger" data-delroom="' + i + "," + j + '" title="Remove room">' + ic("trash") + "</button></div>" +
+                '<textarea data-h="' + i + '" data-r="' + j + '" data-f="description" rows="2" placeholder="Describe it: colours, furniture, light, what you do in here">' + esc(rm.description) + "</textarea>" +
+                '<div class="life-photos small">' + rm.photos.map(function (u) { return pic(u, 'data-delroompic="' + i + "," + j + '" data-url="' + esc(u) + '"'); }).join("") +
+                (rm.photos.length < 6 ? '<label class="life-add">' + ic("image") + '<span>Add a photo of this room</span><input type="file" accept="image/jpeg,image/png,image/webp" data-roomup="' + i + "," + j + '" hidden></label>' : "") + "</div>" +
+                describeBtn('data-describeroom="' + i + "," + j + '"', rm.photos.length) + "</div>";
+            }).join("") + "</div>" +
+            '<div class="add-room"><button type="button" class="btn" data-addroom="' + i + '">' + ic("plus") + ' Add a room</button><span class="hint">or quick add:</span><div class="choices">' +
+            L.room_ideas.filter(function (n) { return !h.rooms.some(function (x) { return x.name === n; }); }).slice(0, 8).map(function (n) {
+              return '<button type="button" class="chip" data-addroom="' + i + '" data-roomname="' + n + '">' + n + "</button>"; }).join("") + "</div></div></section>";
+        }).join("") + (homes.length < 8 ? '<button type="button" class="btn add-home" data-addhome>' + ic("plus") + " Add another home</button>" : "") + "</div>";
+      }
+      function head() {
+        return '<div class="section-head"><h2>' + ic("home") + " " + (charId ? esc(L.character_name) + "'s life" : "My Life") + "</h2>" +
+          '<a class="btn small ghost" href="#/life">' + ic("left") + " All lives</a></div>";
+      }
+      function tabs() {
+        return '<nav class="life-tabs">' + (charId ? "" : '<label class="life-name">Name of this life<input id="lifeName" maxlength="80" value="' + esc(name) + '"></label>') +
+          L.sections.map(function (x, i) {
+            var n = x.fields.filter(function (f) { return data[f.key]; }).length + (x.title === "Homes" ? homes.reduce(function (a, h) { return a + h.rooms.length; }, 0) : 0);
+            return '<button type="button" class="' + (i === at ? "on" : "") + '" data-tab="' + i + '">' + esc(x.title) + (n ? " <small>" + n + "</small>" : "") + "</button>";
+          }).join("") + '<button type="button" class="' + (at === -1 ? "on " : "") + 'start" data-tab="-1">Start a story</button></nav>';
+      }
       function render() {
-        var sec = L.sections[at];
-        var extra = "";
-        if (sec.title === "Homes") extra = "<h3>Photos of your home and rooms</h3><p class=\"hint\">Upload your house, rooms and interiors. Characters will know your place.</p>" + photoGrid("home");
-        if (sec.title === "Body art") extra = "<h3>Tattoo designs</h3><p class=\"hint\">Upload a design, then start a story where you go get it done.</p>" + photoGrid("tattoo");
-        if (sec.title === "Wardrobe and jewelry" || sec.title === "Rides") extra = "<h3>Photos of things you own</h3><p class=\"hint\">Clothes, jewelry, watches, cars, bikes. Objects only, no photos of people.</p>" + photoGrid("item");
-        view.innerHTML =
-          '<div class="section-head"><h2>' + ic("home") + ' My Life</h2><span class="hint">Build your life once. Every character meets you inside it.</span></div>' +
-          '<div class="life">' +
-          '<nav class="life-tabs">' + L.sections.map(function (x, i) {
-            var n = x.fields.filter(function (f) { return data[f.key]; }).length;
-            return '<button type="button" class="' + (i === at ? "on" : "") + '" data-tab="' + i + '">' + esc(x.title) + (n ? ' <small>' + n + "</small>" : "") + "</button>";
-          }).join("") + '<button type="button" class="' + (at === -1 ? "on" : "") + ' start" data-tab="-1">Start a story</button></nav>' +
+        var sec = L.sections[at], extra = "";
+        if (sec.title === "Homes") extra = '<h3 class="life-sub">' + (charId ? "Their homes" : "Your homes") + '</h3><p class="hint">Describe each home and add its rooms one by one, with a photo of each if you have one. Characters will know the place.</p>' + homesBuilder();
+        if (L.item_sections[sec.title]) {
+          extra = itemsBuilder(sec.title);
+          var used = {}; Object.keys(items).forEach(function (k) { items[k].forEach(function (it) { it.photos.forEach(function (u) { used[u] = 1; }); }); });
+          var kind = L.item_sections[sec.title].photo, loose = photos.filter(function (p) { return p.kind === kind && !used[p.url]; });
+          if (kind && kind !== "look" && loose.length) extra += '<h3 class="life-sub">Earlier photos</h3>' + photoGrid(kind);
+        }
+        view.innerHTML = head() + '<div class="life">' + tabs() +
           '<form class="panel form" id="lifeForm"><h3>' + esc(sec.title) + "</h3>" +
           (sec.title.indexOf("18+") >= 0 ? '<p class="note-line">Adults only. Everything here is between consenting adults.</p>' : "") +
           (sec.title === "Family" ? '<p class="note-line">Children are kept as family background only and never appear in romantic or intimate scenes.</p>' : "") +
@@ -827,38 +939,99 @@
           "</div></form></div>";
       }
       function renderStart() {
-        view.innerHTML =
-          '<div class="section-head"><h2>' + ic("home") + ' My Life</h2><span class="hint">Build your life once. Every character meets you inside it.</span></div>' +
-          '<div class="life"><nav class="life-tabs">' + L.sections.map(function (x, i) { return '<button type="button" data-tab="' + i + '">' + esc(x.title) + "</button>"; }).join("") +
-          '<button type="button" class="on start" data-tab="-1">Start a story</button></nav>' +
-          '<form class="panel form" id="startForm"><h3>Start a story in your life</h3>' +
-          (chars.length ? '<label>Who do you meet?<select name="character">' + chars.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + "</option>"; }).join("") + "</select></label>"
-            : '<p>Create a character first. <a href="#/character/new">Create one</a></p>') +
-          '<label>How does it start?<div class="choices"><button type="button" class="chip active" data-mode="daily">In my daily life</button><button type="button" class="chip" data-mode="point">At a point in my life</button></div></label>' +
-          '<div id="daily"><label>Where in your day?<div class="choices">' + L.daily.map(function (d, i) { return '<button type="button" class="chip' + (i ? "" : " active") + '" data-moment="' + esc(d) + '">' + esc(d) + "</button>"; }).join("") + "</div></label></div>" +
-          '<div id="point" hidden><label>The point in your life <span class="hint">e.g. the night I sold my first bike; my first week in Lisbon</span><textarea name="point" rows="3"></textarea></label></div>' +
-          '<p class="form-error" id="startErr"></p><div class="row"><button class="btn primary"' + (chars.length ? "" : " disabled") + '>Begin the story</button></div></form></div>';
+        var they = charId ? "their" : "my";
+        view.innerHTML = head() + '<div class="life">' + tabs() +
+          '<form class="panel form" id="startForm"><h3>Start a story in ' + whoseLife + " life</h3>" +
+          (charId ? '<p class="hint">You walk into ' + esc(L.character_name) + "'s world: their home, their work, their routine.</p>"
+            : (chars.length ? '<label>Who do you meet?<select name="character">' + chars.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + "</option>"; }).join("") + "</select></label>"
+              : '<p>Create a character first. <a href="#/character/new">Create one</a></p>')) +
+          '<label>How does it start?<div class="choices"><button type="button" class="chip active" data-mode="daily">In ' + they + ' daily life</button><button type="button" class="chip" data-mode="point">At a point in ' + they + " life</button></div></label>" +
+          '<div id="daily"><label>Where in the day?<div class="choices">' + L.daily.map(function (d, i) { return '<button type="button" class="chip' + (i ? "" : " active") + '" data-moment="' + esc(d) + '">' + esc(d) + "</button>"; }).join("") + "</div></label></div>" +
+          '<div id="point" hidden><label>The point in ' + they + ' life <span class="hint">e.g. the night the shop opened; the first week in Lisbon</span><textarea name="point" rows="3"></textarea></label></div>' +
+          '<p class="form-error" id="startErr"></p><div class="row"><button class="btn primary"' + (charId || chars.length ? "" : " disabled") + ">Begin the story</button></div></form></div>";
       }
       function collect() {
+        var n = document.getElementById("lifeName");
+        if (n) name = n.value;
         var f = document.getElementById("lifeForm");
         if (!f) return;
         L.sections[at].fields.forEach(function (x) { if (f[x.key]) data[x.key] = f[x.key].value; });
         f.querySelectorAll("[data-note]").forEach(function (i) { photos.forEach(function (p) { if (p.url === i.dataset.note) p.note = i.value; }); });
+        f.querySelectorAll("[data-it]").forEach(function (el) {
+          var it = items[el.dataset.it][+el.dataset.i];
+          if (it) it[el.dataset.f] = el.dataset.f === "alive" ? el.checked : el.value;
+        });
+        f.querySelectorAll("[data-h]").forEach(function (el) {
+          var h = homes[+el.dataset.h];
+          if (el.dataset.r !== undefined) h.rooms[+el.dataset.r][el.dataset.f] = el.value; else h[el.dataset.f] = el.value;
+        });
       }
-      function save() {
+      function save(quiet) {
         collect();
-        return api("/app/api/life", { method: "PUT", body: { data: data, photos: photos } }).then(function (res) { data = res.data; photos = res.photos; toast("Saved"); });
+        var body = Object.assign({ data: data, photos: photos, homes: homes, items: items, name: name }, target());
+        return api("/app/api/life", { method: "PUT", body: body }).then(function (res) {
+          data = res.data; photos = res.photos; if (!L.id) L.id = res.id;  // homes and items stay as edited here
+          if (!quiet) toast("Saved");
+        });
       }
-      function show(i) { if (i === -1) { at = -1; renderStart(); } else { at = i; render(); } }
+      function upload(file, kind, note) {
+        if (file.size > 10 * 1024 * 1024) return Promise.reject(new Error("That picture is too big. Use one under 10 MB."));
+        var t = target(), qs = "kind=" + kind + "&note=" + encodeURIComponent(note || "") + (kind === "look" ? "&consent=1" : "") + (t.character_id ? "&character_id=" + t.character_id : "&id=" + (L.id || 0));
+        return save(true).then(function () { return api("/app/api/life/photos?" + qs, { method: "POST", file: file }); })
+          .then(function (res) { photos = res.photos; L.id = res.id; return res.url; });
+      }
+      function show(i) { at = i; if (i === -1) renderStart(); else render(); }
+      function redraw() { collect(); render(); }
       show(0);
       view.onclick = function (e) {
         var t = e.target.closest("[data-tab]");
-        if (t) { var go = +t.dataset.tab; (at >= 0 ? save() : Promise.resolve()).then(function () { show(go); }).catch(function (err) { toast(err.message, true); }); return; }
+        if (t) { var go = +t.dataset.tab; (at >= 0 ? save(true) : Promise.resolve()).then(function () { show(go); }).catch(function (err) { toast(err.message, true); }); return; }
         if (e.target.closest("[data-next]")) { save().then(function () { show(at + 1); }).catch(function (err) { document.getElementById("lifeErr").textContent = err.message; }); return; }
         var a = e.target.closest("[data-area]");
         if (a) { var f = document.getElementById("lifeForm"); f.area.value = a.dataset.area; f.querySelectorAll("[data-area]").forEach(function (x) { x.classList.toggle("active", x === a); }); return; }
+        var op = e.target.closest("[data-opt]");
+        if (op) {
+          var hid = view.querySelector('input[name="' + op.dataset.opt + '"]'), multi = op.dataset.multi === "1";
+          if (!multi) view.querySelectorAll('[data-opt="' + op.dataset.opt + '"]').forEach(function (x) { if (x !== op) x.classList.remove("active"); });
+          op.classList.toggle("active");
+          hid.value = Array.prototype.map.call(view.querySelectorAll('[data-opt="' + op.dataset.opt + '"].active'), function (x) { return x.dataset.val; }).join(", ");
+          return;
+        }
+        var ai = e.target.closest("[data-additem]");
+        if (ai) { collect(); var lst = listFor(ai.dataset.additem), sp = L.item_sections[L.sections[at].title];
+          if (lst.length < 40) lst.push({ type: ai.dataset.additem === "family" ? "Brother" : sp.types[0], name: "", description: "", photos: [], alive: true }); render(); return; }
+        var di = e.target.closest("[data-delitem]");
+        if (di) { var kk = di.dataset.delitem.split(","); collect(); items[kk[0]].splice(+kk[1], 1); render(); return; }
+        var dip = e.target.closest("[data-delitempic]");
+        if (dip) { var q2 = dip.dataset.delitempic.split(","); collect(); var it2 = items[q2[0]][+q2[1]]; it2.photos = it2.photos.filter(function (u) { return u !== dip.dataset.url; });
+          photos = photos.filter(function (p) { return p.url !== dip.dataset.url; }); save(true).then(render); return; }
+        var ds = e.target.closest("[data-describe],[data-describeroom]");
+        if (ds) {
+          collect();
+          var tgt, kindD;
+          if (ds.dataset.describe) { var q3 = ds.dataset.describe.split(","); tgt = items[q3[0]][+q3[1]]; kindD = ds.dataset.kind; }
+          else { var q4 = ds.dataset.describeroom.split(","); tgt = homes[+q4[0]].rooms[+q4[1]]; kindD = "home"; }
+          if (!tgt.photos.length) return;
+          ds.disabled = true; ds.textContent = "Reading the photo…";
+          api("/app/api/life/describe", { method: "POST", body: { url: tgt.photos[tgt.photos.length - 1], kind: kindD } })
+            .then(function (res) { tgt.description = tgt.description ? tgt.description + "\n" + res.description : res.description; return save(true); })
+            .then(function () { render(); toast("Description written. Edit it however you like."); })
+            .catch(function (err) { toast(err.message, true); ds.disabled = false; ds.textContent = "✨ Describe from photo"; });
+          return;
+        }
+        var ar = e.target.closest("[data-addroom]");
+        if (ar) { collect(); var hh = homes[+ar.dataset.addroom]; if (hh.rooms.length < 30) hh.rooms.push({ name: ar.dataset.roomname || "", description: "", photos: [] }); render();
+          if (!ar.dataset.roomname) { var ins = view.querySelectorAll('[data-h="' + ar.dataset.addroom + '"][data-f="name"][data-r]'); if (ins.length) ins[ins.length - 1].focus(); } return; }
+        var dr = e.target.closest("[data-delroom]");
+        if (dr) { var ij = dr.dataset.delroom.split(","); collect(); homes[+ij[0]].rooms.splice(+ij[1], 1); render(); return; }
+        if (e.target.closest("[data-addhome]")) { collect(); homes.push({ name: "", description: "", rooms: [] }); render(); return; }
+        var dh = e.target.closest("[data-delhome]");
+        if (dh) { collect(); homes.splice(+dh.dataset.delhome, 1); render(); return; }
+        var dp = e.target.closest("[data-delroompic]");
+        if (dp) { var k = dp.dataset.delroompic.split(","); collect(); var rm = homes[+k[0]].rooms[+k[1]]; rm.photos = rm.photos.filter(function (u) { return u !== dp.dataset.url; });
+          photos = photos.filter(function (p) { return p.url !== dp.dataset.url; }); save(true).then(render); return; }
         var d = e.target.closest("[data-del]");
-        if (d) { collect(); photos = photos.filter(function (p) { return p.url !== d.dataset.del; }); save().then(render); return; }
+        if (d) { collect(); photos = photos.filter(function (p) { return p.url !== d.dataset.del; }); save(true).then(render); return; }
         var m = e.target.closest("[data-mode]");
         if (m) { document.querySelectorAll("[data-mode]").forEach(function (x) { x.classList.toggle("active", x === m); });
           document.getElementById("daily").hidden = m.dataset.mode !== "daily"; document.getElementById("point").hidden = m.dataset.mode !== "point"; return; }
@@ -867,16 +1040,35 @@
       };
       view.oncontextmenu = function (e) { if (e.target.closest(".life-photo")) e.preventDefault(); };
       view.onchange = function (e) {
-        var up = e.target.closest("[data-up]");
+        var up = e.target.closest("[data-up],[data-roomup],[data-itemup]");
         if (!up || !up.files[0]) return;
         var file = up.files[0];
-        if (file.size > 10 * 1024 * 1024) { toast("That picture is too big. Use one under 10 MB.", true); return; }
-        collect();
+        if (up.dataset.itemup) {
+          var q5 = up.dataset.itemup.split(","), spec5 = L.item_sections[L.sections[at].title];
+          if (spec5.photo === "look") {
+            var ok = view.querySelector('[data-consent="' + q5[1] + '"]');
+            if (!ok || !ok.checked) { toast("Tick the box to confirm whose photo this is first.", true); up.value = ""; return; }
+          }
+          collect();
+          var it5 = items[q5[0]][+q5[1]];
+          toast("Uploading…");
+          upload(file, spec5.photo, (it5.type + " " + (it5.name || "")).trim())
+            .then(function (url) { it5.photos.push(url); return save(true); })
+            .then(function () { render(); toast(L.describe ? "Photo added. Write a description or tap Describe from photo." : "Photo added. Give it a description."); })
+            .catch(function (err) { toast(err.message, true); });
+          return;
+        }
         toast("Uploading…");
-        api("/app/api/life", { method: "PUT", body: { data: data, photos: photos } })
-          .then(function () { return api("/app/api/life/photos?kind=" + up.dataset.up, { method: "POST", file: file }); })
-          .then(function (res) { photos = res.photos; render(); toast("Photo added. Say what it is so characters know."); })
-          .catch(function (err) { toast(err.message, true); });
+        if (up.dataset.roomup) {
+          var k = up.dataset.roomup.split(","); collect();
+          var rm = homes[+k[0]].rooms[+k[1]];
+          upload(file, "home", (homes[+k[0]].name || "Home") + ": " + (rm.name || "room"))
+            .then(function (url) { rm.photos.push(url); return save(true); })
+            .then(function () { render(); toast("Photo added to " + (rm.name || "the room")); })
+            .catch(function (err) { toast(err.message, true); });
+          return;
+        }
+        upload(file, up.dataset.up, "").then(function () { render(); toast("Photo added. Say what it is so characters know."); }).catch(function (err) { toast(err.message, true); });
       };
       view.onsubmit = function (e) {
         e.preventDefault();
@@ -884,13 +1076,14 @@
         var f = e.target, err = document.getElementById("startErr"), btn = f.querySelector(".btn.primary");
         var mode = f.querySelector("[data-mode].active").dataset.mode;
         var moment = (f.querySelector("[data-moment].active") || {}).dataset;
+        var who = charId || +f.character.value;
         btn.disabled = true; err.textContent = ""; btn.textContent = "Setting the scene…";
-        api("/app/api/life/start", { method: "POST", body: { mode: mode, moment: moment && moment.moment, point: f.point.value } })
-          .then(function (st) { return api("/app/api/conversations", { method: "POST", body: { character_id: +f.character.value, location: st.location, situation: st.situation, new: true } }); })
+        api("/app/api/life/start", { method: "POST", body: { id: L.id, character_life: !!charId, character_id: who, mode: mode, moment: moment && moment.moment, point: f.point.value } })
+          .then(function (st) { return api("/app/api/conversations", { method: "POST", body: { character_id: who, location: st.location, situation: st.situation, new: true } }); })
           .then(function (res) { location.hash = "#/chat/" + res.id; })
           .catch(function (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = "Begin the story"; });
       };
-    }).catch(function (err) { view.innerHTML = '<div class="empty panel">' + esc(err.message) + "</div>"; });
+    }).catch(function (err) { view.innerHTML = '<div class="empty panel">' + esc(err.message) + ' <a href="#/life">Back to all lives</a></div>'; });
   }
 
   function viewHome() {
@@ -1312,6 +1505,7 @@
         voiceSection(c) +
         '<p class="form-error" id="charErr"></p>' +
         '<div class="row"><button class="btn primary">' + (id ? "Save changes" : "Create character") + "</button>" +
+        (id ? '<a class="btn" href="#/life/char/' + id + '">' + ic("home") + " Their life: home, work, rides</a>" : "") +
         (id ? '<button type="button" class="btn ghost danger" id="delChar">Delete</button>' : "") + "</div>" +
         "</form></div>";
       var form = document.getElementById("charForm");
