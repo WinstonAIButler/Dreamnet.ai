@@ -6,6 +6,7 @@ writing tools. Every model call goes through the proxy's own streaming
 handler, so it shares the proxy's queue, retries and usage logging.
 """
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import time
 from datetime import datetime, timedelta
 
 import aiosqlite
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -188,7 +190,23 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
--- My Life: each user's own life, the world every character meets them in.
+-- My Life: lives built in detail. character_id NULL = one of the user's own lives (the active one goes
+-- into every chat); set = that character's own life (home, work, rides...), used in their chats.
+CREATE TABLE IF NOT EXISTS life_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    character_id INTEGER,
+    name TEXT NOT NULL DEFAULT 'My life',
+    data TEXT NOT NULL DEFAULT '{}',
+    photos TEXT NOT NULL DEFAULT '[]',
+    homes TEXT NOT NULL DEFAULT '[]',   -- [{name, description, rooms: [{name, description, photos}]}]
+    items TEXT NOT NULL DEFAULT '{}',   -- {section: [{type, name, description, photos, alive}]}, see life.ITEM_SECTIONS
+    active INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_life_profiles_user ON life_profiles(user_id, character_id);
+-- The first version kept one life per user here; copied into life_profiles on start-up.
 CREATE TABLE IF NOT EXISTS lives (
     user_id INTEGER PRIMARY KEY,
     data TEXT NOT NULL DEFAULT '{}',    -- {field: value}, see app/life.py
@@ -538,6 +556,11 @@ async def init_studio_db(db_path: str):
                      c["greeting"], c["tags"], c.get("avatar", ""), c["color"], c.get("voice", ""),
                      c.get("voice_tone", "natural"), now, now))
             await db.commit()
+    async with aiosqlite.connect(db_path) as db:  # one-life-per-user rows from the first My Life version
+        await db.execute("INSERT INTO life_profiles (user_id, character_id, name, data, photos, active, created_at, "
+                         "updated_at) SELECT user_id, NULL, 'My life', data, photos, 1, updated_at, updated_at FROM lives "
+                         "WHERE user_id NOT IN (SELECT user_id FROM life_profiles WHERE character_id IS NULL)")
+        await db.commit()
     if not await list_models(db_path):
         for m in SEED_MODELS:
             await create_model(db_path, *m)
@@ -1865,7 +1888,7 @@ async def _opening(s: dict, c: dict, storyline_id: int, location: str, situation
     system = (f"You are {c['name']}, a {c['age']}-year-old {c['gender']} character in an interactive dark romance "
               f"role-play with {s['username']}. " + LIFELIKE_RULES + "\n\n"
               f"Personality and background: {c['persona']}\nAppearance: {c['appearance']}\n"
-              + profiles.for_prompt(profiles.clean(c["profile"]), c["name"], s["username"]) + await _life_text(s)
+              + profiles.for_prompt(profiles.clean(c["profile"]), c["name"], s["username"]) + await _char_life_text(s, c) + await _life_text(s)
               + (f"\nStoryline: {story['title']}" + (f". {story['premise']}" if story["premise"] else "") + "\n"
                  if story else "")
               + f"\nYour usual opening line, for your voice only: {c['greeting']}\n\n" + SAFETY_RULES)
@@ -2141,7 +2164,7 @@ async def send_message(conv_id: int, request: Request, s: dict = Depends(_sessio
         + " " + LIFELIKE_RULES + " Dark themes and tension are allowed in this private story. "
         + HEAT_LEVELS.get(cv["heat"], HEAT_LEVELS[DEFAULT_HEAT])[1] + "\n\n"
         f"Personality and background: {c['persona']}\nAppearance: {c['appearance']}\n"
-    ) + profiles.for_prompt(profiles.clean(c["profile"]), c["name"], s["username"]) + await _life_text(s)
+    ) + profiles.for_prompt(profiles.clean(c["profile"]), c["name"], s["username"]) + await _char_life_text(s, c) + await _life_text(s)
     if cv["novel_id"]:
         novel, cast = await _novel_with_cast(cv["novel_id"])
         if novel:
@@ -2561,52 +2584,199 @@ async def summarize_chapter(cid: int, request: Request, s: dict = Depends(_sessi
 
 
 # --- My Life ---
+# Every user can keep several lives of their own (one is active and goes into every chat) and can build
+# a life for any character too (their home, work, rides...), which goes into that character's chats.
 
-async def _life(user_id: int) -> tuple[dict, list[dict]]:
-    row = await _row("SELECT data, photos FROM lives WHERE user_id = ?", (user_id,))
-    return (life.clean(row["data"]), life.clean_photos(row["photos"])) if row else ({}, [])
+async def _profile(user_id: int, life_id: int = 0, character_id: int = 0) -> dict | None:
+    if character_id:
+        return await _row("SELECT * FROM life_profiles WHERE user_id = ? AND character_id = ?", (user_id, character_id))
+    if life_id:
+        return await _row("SELECT * FROM life_profiles WHERE user_id = ? AND id = ? AND character_id IS NULL",
+                          (user_id, life_id))
+    return await _row("SELECT * FROM life_profiles WHERE user_id = ? AND character_id IS NULL "
+                      "ORDER BY active DESC, updated_at DESC LIMIT 1", (user_id,))
+
+
+def _unpack(p: dict) -> tuple[dict, list[dict], list[dict], dict]:
+    """A life's details, photos, homes (with rooms) and item lists."""
+    photos = life.clean_photos(p["photos"])
+    urls = {x["url"] for x in photos}
+    return life.clean(p["data"]), photos, life.clean_homes(p["homes"], urls), life.clean_items(p["items"], urls)
+
+
+def _profile_out(p: dict | None) -> dict:
+    if not p:
+        return {"id": 0, "name": "", "data": {}, "photos": [], "homes": [], "items": {}, "active": False,
+                "character_id": None}
+    data, photos, homes, items = _unpack(p)
+    return {"id": p["id"], "name": p["name"], "data": data, "photos": photos, "homes": homes, "items": items,
+            "active": bool(p["active"]), "character_id": p["character_id"]}
 
 
 async def _life_text(s: dict) -> str:
-    data, photos = await _life(s["user_id"])
-    return life.for_prompt(data, photos, s["username"])
+    p = await _profile(s["user_id"])
+    if not p:
+        return ""
+    data, photos, homes, items = _unpack(p)
+    return life.for_prompt(data, photos, s["username"], homes=homes, items=items)
 
 
-async def _save_life(user_id: int, data: dict, photos: list[dict]):
-    await _exec("INSERT INTO lives (user_id, data, photos, updated_at) VALUES (?,?,?,?) ON CONFLICT(user_id) DO "
-                "UPDATE SET data = excluded.data, photos = excluded.photos, updated_at = excluded.updated_at",
-                (user_id, json.dumps(data), json.dumps(photos), time.time()))
+async def _char_life_text(s: dict, c: dict) -> str:
+    p = await _profile(s["user_id"], character_id=c["id"])
+    if not p:
+        return ""
+    data, photos, homes, items = _unpack(p)
+    return life.for_prompt(data, photos, c["name"], character=True, homes=homes, items=items)
+
+
+async def _new_life(user_id: int, name: str, character_id: int | None = None) -> int:
+    now = time.time()
+    first = character_id is None and not await _row(
+        "SELECT id FROM life_profiles WHERE user_id = ? AND character_id IS NULL", (user_id,))
+    return await _exec("INSERT INTO life_profiles (user_id, character_id, name, active, created_at, updated_at) "
+                       "VALUES (?,?,?,?,?,?)", (user_id, character_id, name[:80] or "My life", int(first), now, now))
+
+
+@router.get("/life/list")
+async def list_lives(s: dict = Depends(_session)):
+    mine = await _rows("SELECT * FROM life_profiles WHERE user_id = ? AND character_id IS NULL "
+                       "ORDER BY active DESC, updated_at DESC", (s["user_id"],))
+    theirs = {r["character_id"]: r for r in await _rows(
+        "SELECT * FROM life_profiles WHERE user_id = ? AND character_id IS NOT NULL", (s["user_id"],))}
+    chars = await _rows("SELECT id, name, avatar, color, tagline FROM characters ORDER BY name")
+    return JSONResponse({
+        "mine": [{"id": r["id"], "name": r["name"], "active": bool(r["active"]),
+                  "filled": len(life.clean(r["data"])), "place": life.place(life.clean(r["data"]))} for r in mine],
+        "characters": [{**c, "filled": len(life.clean(theirs[c["id"]]["data"])) if c["id"] in theirs else 0}
+                       for c in chars]})
 
 
 @router.get("/life")
-async def get_life(s: dict = Depends(_session)):
-    data, photos = await _life(s["user_id"])
+async def get_life(id: int = 0, character_id: int = 0, s: dict = Depends(_session)):
+    c = None
+    if character_id:
+        c = await _row("SELECT id, name FROM characters WHERE id = ?", (character_id,))
+        if not c:
+            return _err(404, "Character not found")
+    p = await _profile(s["user_id"], id, character_id)
+    if id and not p:
+        return _err(404, "That life wasn't found")
+    out = _profile_out(p)
+    if c:
+        out.update(character_id=c["id"], character_name=c["name"], name=out["name"] or f"{c['name']}'s life")
     return JSONResponse({
-        "data": data, "photos": photos, "kinds": life.PHOTO_KINDS, "daily": [d for d, _ in life.DAILY],
-        "sections": [{"title": t, "fields": [{"key": k, "label": lb, "hint": h} for k, lb, h in f]}
+        **out, "kinds": life.PHOTO_KINDS, "daily": [d for d, _ in life.DAILY], "room_ideas": life.ROOM_IDEAS,
+        "item_sections": life.ITEM_SECTIONS, "describe": bool(api_routes.FEATHERLESS_API_KEY),
+        "sections": [{"title": t, "fields": [{"key": x[0], "label": x[1], "hint": x[2],
+                                               "options": x[3] if len(x) > 3 else None,
+                                               "multi": bool(x[4]) if len(x) > 4 else False} for x in f]}
                      for t, f in life.SECTIONS]})
+
+
+@router.post("/life/new")
+async def new_life(request: Request, s: dict = Depends(_session)):
+    body = await request.json()
+    name = " ".join(str(body.get("name") or "").split())[:80] or "New life"
+    copy_from = await _profile(s["user_id"], int(body.get("copy_from") or 0)) if body.get("copy_from") else None
+    lid = await _new_life(s["user_id"], name)
+    if copy_from:
+        await _exec("UPDATE life_profiles SET data = ?, photos = ?, homes = ?, items = ? WHERE id = ?",
+                    (copy_from["data"], copy_from["photos"], copy_from["homes"], copy_from["items"], lid))
+    return JSONResponse({"id": lid})
+
+
+async def _target(s: dict, body_or_q: dict) -> tuple[dict | None, object]:
+    """The life a request is about, created on first save for a character. Returns (profile, error)."""
+    lid, cid = int(body_or_q.get("id") or 0), int(body_or_q.get("character_id") or 0)
+    if cid:
+        c = await _row("SELECT id, name FROM characters WHERE id = ?", (cid,))
+        if not c:
+            return None, _err(404, "Character not found")
+        p = await _profile(s["user_id"], character_id=cid)
+        if not p:
+            await _new_life(s["user_id"], f"{c['name']}'s life", cid)
+            p = await _profile(s["user_id"], character_id=cid)
+        return p, None
+    p = await _profile(s["user_id"], lid)
+    if not p:
+        if lid:
+            return None, _err(404, "That life wasn't found")
+        await _new_life(s["user_id"], "My life")
+        p = await _profile(s["user_id"])
+    return p, None
+
+
+async def _store(p: dict, data: dict, photos: list[dict], name: str | None = None, homes: list[dict] | None = None,
+                 items: dict | None = None):
+    urls = {x["url"] for x in photos}
+    if homes is None:
+        homes = life.clean_homes(p["homes"], urls)
+    if items is None:
+        items = life.clean_items(p["items"], urls)
+    await _exec("UPDATE life_profiles SET data = ?, photos = ?, homes = ?, items = ?, name = ?, updated_at = ? "
+                "WHERE id = ?", (json.dumps(data), json.dumps(photos), json.dumps(homes), json.dumps(items),
+                                 (name or p["name"])[:80], time.time(), p["id"]))
 
 
 @router.put("/life")
 async def put_life(request: Request, s: dict = Depends(_session)):
     body = await request.json()
+    p, err = await _target(s, body)
+    if err:
+        return err
     data = life.clean(body.get("data"))
     if any(mentions_minor(data.get(k, ""), strict=True) for k in life.ADULT_KEYS):
         return _err(400, "Dreamnet doesn't allow content involving anyone under 18.")
-    _, photos = await _life(s["user_id"])
+    photos = life.clean_photos(p["photos"])
     if "photos" in body:  # notes edited or photos removed; never adds URLs that weren't uploaded here
-        keep = {p["url"] for p in photos}
-        photos = [p for p in life.clean_photos(body["photos"]) if p["url"] in keep]
-    await _save_life(s["user_id"], data, photos)
-    return JSONResponse({"ok": True, "data": data, "photos": photos})
+        keep = {x["url"] for x in photos}
+        photos = [x for x in life.clean_photos(body["photos"]) if x["url"] in keep]
+    name = " ".join(str(body.get("name") or "").split())[:80] or None
+    homes = life.clean_homes(body["homes"], {x["url"] for x in photos}) if "homes" in body else None
+    if homes and any(mentions_minor(h["description"] + " ".join(r["description"] for r in h["rooms"])) for h in homes):
+        return _err(400, "Dreamnet doesn't allow content involving anyone under 18.")
+    items = life.clean_items(body["items"], {x["url"] for x in photos}) if "items" in body else None
+    if items and any(mentions_minor(it["description"] + " " + it["name"]) for k, lst in items.items()
+                     if k != "family" for it in lst):
+        return _err(400, "Dreamnet doesn't allow content involving anyone under 18.")
+    await _store(p, data, photos, name, homes, items)
+    return JSONResponse({**_profile_out(await _row("SELECT * FROM life_profiles WHERE id = ?", (p["id"],)))})
+
+
+@router.post("/life/{lid}/activate")
+async def activate_life(lid: int, s: dict = Depends(_session)):
+    if not await _profile(s["user_id"], lid):
+        return _err(404, "That life wasn't found")
+    await _exec("UPDATE life_profiles SET active = (id = ?) WHERE user_id = ? AND character_id IS NULL",
+                (lid, s["user_id"]))
+    return JSONResponse({"ok": True})
+
+
+@router.delete("/life/{lid}")
+async def delete_life(lid: int, s: dict = Depends(_session)):
+    p = await _row("SELECT * FROM life_profiles WHERE id = ? AND user_id = ?", (lid, s["user_id"]))
+    if not p:
+        return _err(404, "That life wasn't found")
+    await _exec("DELETE FROM life_profiles WHERE id = ?", (lid,))
+    if p["active"]:  # another of the user's lives takes over
+        nxt = await _profile(s["user_id"])
+        if nxt:
+            await _exec("UPDATE life_profiles SET active = 1 WHERE id = ?", (nxt["id"],))
+    return JSONResponse({"ok": True})
 
 
 @router.post("/life/photos")
-async def add_life_photo(request: Request, kind: str = "home", note: str = "", s: dict = Depends(_session)):
-    """A photo of a home, room, thing or tattoo design (raw image bytes in the body)."""
+async def add_life_photo(request: Request, kind: str = "home", note: str = "", id: int = 0, character_id: int = 0,
+                         consent: int = 0, s: dict = Depends(_session)):
+    """A photo of a home, room, thing, tattoo design or look (raw image bytes in the body)."""
     if kind not in life.PHOTO_KINDS:
-        return _err(400, "Pick home, item or tattoo.")
-    data, photos = await _life(s["user_id"])
+        return _err(400, "Pick home, item, tattoo or look.")
+    if kind == "look" and not consent:  # a photo of a person: only yourself, or a fictional adult character
+        return _err(400, "Confirm the photo is of you or of a fictional adult character, and that you may use it.")
+    p, err = await _target(s, {"id": id, "character_id": character_id})
+    if err:
+        return err
+    photos = life.clean_photos(p["photos"])
     if len(photos) >= life.MAX_PHOTOS:
         return _err(400, f"You can keep up to {life.MAX_PHOTOS} photos. Remove one first.")
     raw = await request.body()
@@ -2619,27 +2789,96 @@ async def add_life_photo(request: Request, kind: str = "home", note: str = "", s
         return _err(400, "Dreamnet doesn't allow content involving anyone under 18.")
     url = portraits.save(s["user_id"], raw, "life", ext)
     photos.append({"url": url, "kind": kind, "note": note.strip()[:200]})
-    await _save_life(s["user_id"], data, photos)
-    return JSONResponse({"photos": photos})
+    await _store(p, life.clean(p["data"]), photos)
+    return JSONResponse({"photos": photos, "id": p["id"], "url": url})
 
 
 @router.post("/life/start")
 async def life_start(request: Request, s: dict = Depends(_session)):
-    """Where and how a My Life story begins: a daily moment, or a chosen point in life."""
+    """Where and how a story begins: a daily moment, or a chosen point in life. Uses the chosen life of the
+    user's (made active for the story), or, from a character's life page, that character's life."""
     body = await request.json()
-    data, photos = await _life(s["user_id"])
+    who = s["username"]
+    if body.get("character_life"):
+        c = await _row("SELECT id, name FROM characters WHERE id = ?", (int(body.get("character_id") or 0),))
+        if not c:
+            return _err(404, "Character not found")
+        p, who = await _profile(s["user_id"], character_id=c["id"]), c["name"]
+    else:
+        p = await _profile(s["user_id"], int(body.get("id") or 0))
+        if p and not p["active"]:
+            await _exec("UPDATE life_profiles SET active = (id = ?) WHERE user_id = ? AND character_id IS NULL",
+                        (p["id"], s["user_id"]))
+    data, photos, homes, items = _unpack(p) if p else ({}, [], [], {})
     if body.get("mode") == "point":
         point = str(body.get("point") or "").strip()[:600]
         if not point:
-            return _err(400, "Describe the point in your life where the story starts.")
-        location, situation = life.place(data), f"The story starts at this point in {s['username']}'s life: {point}"
+            return _err(400, "Describe the point in life where the story starts.")
+        location, situation = life.place(data), f"The story starts at this point in {who}'s life: {point}"
     else:
         moment = str(body.get("moment") or life.DAILY[0][0])
-        location = life.daily_location(data, moment)
-        situation = f"An ordinary day in {s['username']}'s life: {moment.lower()}. The character crosses their path."
+        location = life.daily_location(data, moment, "" if who == s["username"] else who, homes)
+        situation = f"An ordinary day in {who}'s life: {moment.lower()}."
+        situation += (" The user crosses their path." if who != s["username"] else " The character crosses their path.")
         if "ink" in moment.lower():
-            designs = [p["note"] for p in photos if p["kind"] == "tattoo" and p["note"]]
+            designs = [(it["name"] + ": " if it["name"] else "") + it["description"]
+                       for it in items.get("bodyart", []) if it["type"] == "Tattoo" and (it["name"] or it["description"])]
+            designs = designs or [x["note"] for x in photos if x["kind"] == "tattoo" and x["note"]]
             if designs:
-                situation += " The design they're getting: " + designs[-1]
+                situation += " The design being tattooed: " + designs[-1]
     return JSONResponse({"location": location[:300], "situation": situation[:1500]})
+
+
+VISION_MODEL = os.getenv("DREAMNET_VISION_MODEL", "Qwen/Qwen2.5-VL-7B-Instruct")
+DESCRIBE_ASK = {
+    "look": "Describe how this person looks, for a character profile: build, face, eyes, hair, skin, style and "
+            "clothing, and anything distinctive. Two to four plain sentences. Describe only what you can see.",
+    "home": "Describe this room or home for a story setting: style, colours, materials, furniture, light and mood. "
+            "Two to four plain sentences.",
+    "tattoo": "Describe this tattoo or piercing design: subject, style, colours, linework and size. Two or three "
+              "plain sentences.",
+    "item": "Describe this item for someone's life profile: what it is, brand or style if visible, colour, material "
+            "and condition. One to three plain sentences.",
+}
+
+
+@router.post("/life/describe")
+async def describe_photo(request: Request, s: dict = Depends(_session)):
+    """Write a description of one of the user's My Life photos, with a vision model on Featherless."""
+    body = await request.json()
+    url = str(body.get("url") or "")
+    owned = any(url in {x["url"] for x in life.clean_photos(r["photos"])} for r in await _rows(
+        "SELECT photos FROM life_profiles WHERE user_id = ?", (s["user_id"],)))
+    path = portraits.PORTRAIT_DIR / url.rsplit("/", 1)[-1]
+    if not owned or not url.startswith("/portraits/") or not path.is_file():
+        return _err(404, "That photo wasn't found.")
+    if not api_routes.FEATHERLESS_API_KEY:
+        return _err(503, NO_AI_KEY)
+    kind = body.get("kind") if body.get("kind") in DESCRIBE_ASK else "item"
+    if media_tools.PUBLIC_URL:  # the model fetches it through a short-lived signed link
+        image = media_tools.signed_link(url)
+    else:
+        raw = path.read_bytes()
+        if len(raw) > 4 * 1024 * 1024:
+            return _err(413, "That photo is too big to describe here. Try one under 4 MB.")
+        image = "data:image/" + (_image_ext(raw) or "png").replace("jpg", "jpeg") + ";base64," + base64.b64encode(raw).decode()
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": DESCRIBE_ASK[kind] + " No preamble, no lists. Never guess anyone's identity."},
+        {"type": "image_url", "image_url": {"url": image}}]}]
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            r = await client.post(api_routes.FEATHERLESS_API_BASE.rstrip("/") + "/chat/completions",
+                                  headers={"Authorization": f"Bearer {api_routes.FEATHERLESS_API_KEY}"},
+                                  json={"model": VISION_MODEL, "messages": messages, "max_tokens": 300,
+                                        "temperature": 0.4})
+        if r.status_code != 200:
+            logger.warning("describe failed: %s %s", r.status_code, r.text[:300])
+            return _err(502, "The picture reader isn't available right now. Write the description yourself, or try again later.")
+        text = r.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        logger.warning("describe failed: %s", e)
+        return _err(502, "The picture reader didn't answer. Try again in a minute.")
+    if mentions_minor(text):
+        return _err(400, "Dreamnet doesn't allow content involving anyone under 18.")
+    return JSONResponse({"description": text[:1000]})
 
