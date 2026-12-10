@@ -1014,8 +1014,13 @@
           if (!tgt.photos.length) return;
           ds.disabled = true; ds.textContent = "Reading the photo…";
           api("/app/api/life/describe", { method: "POST", body: { url: tgt.photos[tgt.photos.length - 1], kind: kindD } })
-            .then(function (res) { tgt.description = tgt.description ? tgt.description + "\n" + res.description : res.description; return save(true); })
-            .then(function () { render(); toast("Description written. Edit it however you like."); })
+            .then(function (res) {
+              collect();  // keep anything typed while the photo was being read
+              tgt.description = tgt.description ? tgt.description + "\n" + res.description : res.description;
+              render();   // on screen first, so saving reads it back from the page
+              return save(true);
+            })
+            .then(function () { toast("Description written. Edit it however you like."); })
             .catch(function (err) { toast(err.message, true); ds.disabled = false; ds.textContent = "✨ Describe from photo"; });
           return;
         }
