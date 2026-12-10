@@ -711,6 +711,25 @@
     };
   }
 
+  // Desktop sidebar: collapse to a slim icon rail (remembered); hovering the rail opens it over the page.
+  function wireSideToggle() {
+    var b = document.getElementById("sideToggle");
+    if (!b) return;
+    function mark() {
+      var c = document.documentElement.classList.contains("side-collapsed");
+      b.title = c ? "Keep the menu open" : "Collapse menu";
+      b.setAttribute("aria-label", b.title);
+      b.setAttribute("aria-pressed", c ? "true" : "false");
+    }
+    b.onclick = function () {
+      var c = document.documentElement.classList.toggle("side-collapsed");
+      try { localStorage.setItem("dn-side", c ? "collapsed" : "open"); } catch (e) {}
+      b.blur();
+      mark();
+    };
+    mark();
+  }
+
   function renderAccount() {
     var el = document.getElementById("account");
     el.innerHTML =
@@ -3025,6 +3044,7 @@
         if (!a.querySelector(".ic")) a.insertAdjacentHTML("afterbegin", ic(a.dataset.ic));
       });
       renderAccount();
+      wireSideToggle();
       return api("/app/api/models").then(function (m) { state.models = m; }).catch(function () {}).then(route);
     });
   }

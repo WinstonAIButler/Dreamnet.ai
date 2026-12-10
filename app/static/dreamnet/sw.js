@@ -3,11 +3,11 @@
    network-first, so updates show up right away; API calls are never cached,
    so your writing always comes straight from the server. */
 
-const CACHE = "dreamnet-shell-v45";
+const CACHE = "dreamnet-shell-v46";
 const SHELL = [
   "/app",
-  "/static/dreamnet/app.css?v=44",
-  "/static/dreamnet/app.js?v=44",
+  "/static/dreamnet/app.css?v=45",
+  "/static/dreamnet/app.js?v=45",
   "/static/dreamnet/icon.svg",
   "/static/dreamnet/brand/mark-dark.png",
   "/static/dreamnet/icon-192.png",

@@ -1012,3 +1012,32 @@ main.page-chat { max-width: 1680px; padding-top: 16px; padding-bottom: 16px; }
 .life-h .hint { display: block; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-weight: 400; margin-top: 4px; }
 .form > .life-sub + p.hint { margin: -16px 0 0; }
 .home-card > p.hint, .form > p.hint { margin-top: 0; margin-bottom: 0; }
+
+/* ---- collapsible sidebar (desktop) ---- */
+.side-toggle-btn { display: none; }
+@media (min-width: 901px) {
+  .topbar { transition: width .18s ease, box-shadow .18s ease; }
+  .topbar .brand { padding-right: 44px; }
+  .side-toggle-btn {
+    display: flex; align-items: center; justify-content: center; position: absolute; top: 22px; right: 12px;
+    width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg-2);
+    color: var(--muted); cursor: pointer; padding: 0;
+  }
+  .side-toggle-btn:hover, .side-toggle-btn:focus-visible { color: var(--accent); border-color: var(--accent); }
+  .side-toggle-btn svg { width: 18px; height: 18px; transition: transform .18s ease; }
+  html.side-collapsed .side-toggle-btn svg { transform: scaleX(-1); }
+
+  html.side-collapsed body:has(#topbar:not([hidden])) { padding-left: 72px; }
+  html.side-collapsed .topbar { width: 72px; padding-left: 10px; padding-right: 10px; overflow: hidden; transition-delay: .15s; }
+  /* hovering (or reaching it with the keyboard) the rail opens it over the page; the page doesn't move */
+  html.side-collapsed .topbar:hover, html.side-collapsed .topbar:has(:focus-visible) {
+    width: 232px; padding-left: 14px; padding-right: 14px; overflow: visible; box-shadow: 12px 0 40px rgba(0,0,0,.55);
+    background: rgba(var(--bg-rgb), .98);
+  }
+  html.side-collapsed .topbar:not(:hover):not(:has(:focus-visible)) .brand-name,
+  html.side-collapsed .topbar:not(:hover):not(:has(:focus-visible)) .nav a span,
+  html.side-collapsed .topbar:not(:hover):not(:has(:focus-visible)) .account { display: none; }
+  html.side-collapsed .topbar:not(:hover):not(:has(:focus-visible)) .brand { padding: 0 0 8px; justify-content: center; }
+  html.side-collapsed .topbar:not(:hover):not(:has(:focus-visible)) .nav a { justify-content: center; padding: 12px 0; }
+  html.side-collapsed .topbar:not(:hover):not(:has(:focus-visible)) .side-toggle-btn { position: static; margin: 0 auto; }
+}
